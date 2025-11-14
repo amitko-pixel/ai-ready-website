@@ -1,0 +1,392 @@
+// Prisma Schema for Outreach Automation Webapp
+// Database: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// USER & AUTHENTICATION
+// ============================================================
+
+model User {
+  id            String    @id @default(cuid())
+  email         String    @unique
+  name          String?
+  password      String
+  role          String    @default("user") // user, admin
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  settings      UserSettings?
+  templates     Template[]
+  sequences     Sequence[]
+  campaigns     Campaign[]
+  csvUploads    CSVUpload[]
+
+  @@map("users")
+}
+
+model UserSettings {
+  id                    String    @id @default(cuid())
+  userId                String    @unique
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Gmail OAuth
+  gmailAccessToken      String?
+  gmailRefreshToken     String?
+  gmailTokenExpiry      DateTime?
+  gmailEmail            String?
+
+  // LinkedIn Session
+  linkedinSessionCookie String?
+  linkedinCookieExpiry  DateTime?
+  linkedinUsername      String?
+
+  // Daily Limits
+  maxEmailsPerDay       Int       @default(50)
+  maxLinkedinActionsPerDay Int    @default(20)
+
+  // Time Windows (JSON: { start: "09:00", end: "17:00", timezone: "America/New_York" })
+  emailTimeWindow       Json?
+  linkedinTimeWindow    Json?
+
+  // Throttling Settings
+  minDelayBetweenEmails Int       @default(60) // seconds
+  maxDelayBetweenEmails Int       @default(300) // seconds
+  minDelayBetweenLinkedin Int     @default(120)
+  maxDelayBetweenLinkedin Int     @default(600)
+
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("user_settings")
+}
+
+// ============================================================
+// LEADS & CONTACTS
+// ============================================================
+
+model Lead {
+  id                String    @id @default(cuid())
+
+  // Person Information
+  firstName         String?
+  lastName          String?
+  fullName          String?
+  email             String?
+  phone             String?
+  linkedinUrl       String?
+  title             String?
+
+  // Company Information
+  companyName       String?
+  website           String?
+  industry          String?
+  employeeCount     Int?
+  revenueBand       String?   // e.g., "1M-10M", "10M-50M"
+  country           String?
+
+  // Enrichment Data (JSON)
+  techStack         Json?     // ["Shopify", "Klaviyo", "Google Analytics"]
+  marketingPlatforms Json?    // ["Klaviyo", "Mailchimp"]
+  socialMedia       Json?     // { instagram: "...", tiktok: "..." }
+  enrichmentData    Json?     // Any additional enrichment fields
+
+  // Personalization & Notes
+  personalizationNotes String? @db.Text
+  customVariables   Json?     // Custom per-lead variables
+
+  // Status & Tracking
+  status            String    @default("new") // new, contacted, replied, converted, bounced, unsubscribed
+  unsubscribed      Boolean   @default(false)
+  emailBounced      Boolean   @default(false)
+  linkedinConnected Boolean   @default(false)
+
+  // Sequence Assignment
+  sequenceId        String?
+  sequence          Sequence? @relation(fields: [sequenceId], references: [id], onDelete: SetNull)
+  currentStepIndex  Int       @default(0)
+  sequenceStatus    String    @default("pending") // pending, active, paused, completed, failed
+  nextScheduledAt   DateTime?
+
+  // Campaign
+  campaignId        String?
+  campaign          Campaign? @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+
+  // Metadata
+  uploadDate        DateTime  @default(now())
+  sourceFile        String?
+  csvUploadId       String?
+  csvUpload         CSVUpload? @relation(fields: [csvUploadId], references: [id], onDelete: SetNull)
+
+  // Tags
+  tags              Json?     // ["high-priority", "tech-company"]
+
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  // Relations
+  activities        Activity[]
+
+  @@index([email])
+  @@index([companyName])
+  @@index([website])
+  @@index([status])
+  @@index([sequenceId])
+  @@index([campaignId])
+  @@map("leads")
+}
+
+// ============================================================
+// CSV UPLOADS
+// ============================================================
+
+model CSVUpload {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  filename      String
+  fileType      String    // "person-level" or "company-level"
+  recordCount   Int
+
+  // Schema Mapping (JSON: { "Email": "email", "First Name": "firstName", ... })
+  schemaMapping Json
+
+  // Original Headers
+  originalHeaders Json
+
+  // Statistics
+  successCount  Int       @default(0)
+  errorCount    Int       @default(0)
+  mergedCount   Int       @default(0) // For company-level merges
+
+  uploadedAt    DateTime  @default(now())
+
+  // Relations
+  leads         Lead[]
+
+  @@map("csv_uploads")
+}
+
+// ============================================================
+// TEMPLATES
+// ============================================================
+
+model Template {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name          String
+  description   String?
+  type          String    // "email" or "linkedin"
+
+  // Content
+  subject       String?   // For email only
+  body          String    @db.Text
+
+  // Variables used in template (extracted from body)
+  variables     Json?     // ["first_name", "company", "industry"]
+
+  // Version Control
+  version       Int       @default(1)
+  previousVersionId String?
+
+  // Metadata
+  isActive      Boolean   @default(true)
+  usageCount    Int       @default(0)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  sequenceSteps SequenceStep[]
+
+  @@map("templates")
+}
+
+// ============================================================
+// SEQUENCES
+// ============================================================
+
+model Sequence {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name          String
+  description   String?
+
+  // Status
+  isActive      Boolean   @default(true)
+
+  // Settings (JSON: { randomizeDelay: true, respectTimeWindows: true })
+  settings      Json?
+
+  // Statistics
+  totalLeads    Int       @default(0)
+  activeLeads   Int       @default(0)
+  completedLeads Int      @default(0)
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  steps         SequenceStep[]
+  leads         Lead[]
+  campaigns     Campaign[]
+
+  @@map("sequences")
+}
+
+model SequenceStep {
+  id            String    @id @default(cuid())
+  sequenceId    String
+  sequence      Sequence  @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  order         Int       // Step order in sequence (0, 1, 2, ...)
+  type          String    // "email", "linkedin_visit", "linkedin_connect", "linkedin_message", "wait"
+
+  // Template or Custom Message
+  templateId    String?
+  template      Template? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  customSubject String?   // Override template subject
+  customBody    String?   @db.Text // Override template body or use custom message
+
+  // Wait Duration (for wait steps)
+  waitDuration  Int?      // In hours
+
+  // Conditions (JSON: { condition: "if_opened", waitFor: "reply", timeout: 48 })
+  conditions    Json?
+
+  // Settings for this step
+  settings      Json?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([sequenceId, order])
+  @@map("sequence_steps")
+}
+
+// ============================================================
+// CAMPAIGNS
+// ============================================================
+
+model Campaign {
+  id            String    @id @default(cuid())
+  userId        String
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  name          String
+  description   String?
+
+  sequenceId    String
+  sequence      Sequence  @relation(fields: [sequenceId], references: [id], onDelete: Cascade)
+
+  // Status
+  status        String    @default("draft") // draft, active, paused, completed
+
+  // Statistics
+  totalLeads    Int       @default(0)
+  emailsSent    Int       @default(0)
+  emailsOpened  Int       @default(0)
+  emailsClicked Int       @default(0)
+  emailsReplied Int       @default(0)
+  emailsBounced Int       @default(0)
+  linkedinActionsSent Int @default(0)
+  linkedinConnections Int @default(0)
+  linkedinReplies Int     @default(0)
+  conversions   Int       @default(0)
+
+  startedAt     DateTime?
+  completedAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  // Relations
+  leads         Lead[]
+
+  @@map("campaigns")
+}
+
+// ============================================================
+// ACTIVITIES & TRACKING
+// ============================================================
+
+model Activity {
+  id            String    @id @default(cuid())
+  leadId        String
+  lead          Lead      @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  type          String    // "email_sent", "email_opened", "email_clicked", "email_replied", "email_bounced"
+                          // "linkedin_visit", "linkedin_connect_sent", "linkedin_connected", "linkedin_message_sent", "linkedin_replied"
+                          // "status_changed", "note_added", "field_updated"
+
+  status        String    @default("completed") // pending, completed, failed
+
+  // Content
+  subject       String?
+  body          String?   @db.Text
+
+  // Metadata (JSON: { messageId: "...", trackingId: "...", errorDetails: "..." })
+  metadata      Json?
+
+  // Timing
+  scheduledAt   DateTime?
+  executedAt    DateTime?
+
+  // Error tracking
+  errorMessage  String?
+  retryCount    Int       @default(0)
+
+  createdAt     DateTime  @default(now())
+
+  @@index([leadId])
+  @@index([type])
+  @@index([createdAt])
+  @@map("activities")
+}
+
+// ============================================================
+// BACKGROUND JOBS (Optional - for BullMQ tracking)
+// ============================================================
+
+model Job {
+  id            String    @id @default(cuid())
+  jobId         String    @unique // BullMQ job ID
+  type          String    // "send_email", "linkedin_action", "process_sequence"
+
+  leadId        String?
+  sequenceId    String?
+  campaignId    String?
+
+  status        String    @default("pending") // pending, processing, completed, failed
+
+  data          Json?     // Job payload
+  result        Json?     // Job result
+  error         String?   @db.Text
+
+  attempts      Int       @default(0)
+  maxAttempts   Int       @default(3)
+
+  scheduledAt   DateTime?
+  startedAt     DateTime?
+  completedAt   DateTime?
+  failedAt      DateTime?
+
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([status])
+  @@index([leadId])
+  @@map("jobs")
+}
